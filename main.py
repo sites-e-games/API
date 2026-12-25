@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import BigInteger, Boolean, Column, MetaData, String, Table, create_engine, insert, select, update
+from sqlalchemy import BigInteger, Boolean, Column, MetaData, String, Table, create_engine, delete, insert, select, update
 
 PLANS = {
     "monthly": {"name": "Mensal", "months": 1, "price_cents": 1000, "currency": "BRL"},
@@ -69,6 +69,10 @@ def signed_license(private_key: ec.EllipticCurvePrivateKey, row, issued_at: int)
 class GenerateKeys(BaseModel):
     plan: Literal["monthly", "quarterly", "yearly"]
     quantity: int = Field(default=1, ge=1, le=100)
+
+
+class DeleteAllKeys(BaseModel):
+    confirm: Literal["APAGAR TODAS AS KEYS"]
 
 
 class RateLimit:
@@ -183,6 +187,18 @@ def create_app(settings: dict | None = None) -> FastAPI:
                 keys.c.expires_at, keys.c.revoked,
             ).order_by(keys.c.created_at.desc()).limit(1000)).mappings().all()
             return {"keys": [dict(row) for row in rows]}
+
+    @application.post("/v1/admin/keys/delete-all", dependencies=[Depends(admin)])
+    def delete_all_keys(body: DeleteAllKeys):
+        # Removing the rows makes every former key invalid for new activations.
+        # The table, server credentials and signing identity remain unchanged.
+        with transaction() as connection:
+            result = connection.execute(delete(keys))
+            deleted = result.rowcount
+        return {
+            "deleted": deleted,
+            "existing_sessions_note": "Sessoes ja liberadas e recibos offline emitidos continuam validos ate o vencimento; as keys apagadas nao permitem novas ativacoes.",
+        }
 
     @application.post("/v1/admin/keys/{key_id}/revoke", dependencies=[Depends(admin)])
     def revoke(key_id: str):
